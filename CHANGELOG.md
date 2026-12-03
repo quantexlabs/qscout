@@ -2,6 +2,16 @@
 
 All notable changes to qscout are documented in this file.
 
+## Unreleased
+
+### Changed
+
+- Reworked the self-contained HTML report around current state, explicit unknowns,
+  evidence quality, prioritized next actions and primary migration references
+- Kept key establishment, authentication, certificates and inventory as separate
+  readiness areas so one observed post-quantum primitive cannot imply overall readiness
+- Made empty evidence and incomplete execution visibly non-green
+
 ## [0.2.0] - 2026-09-28
 
 ### Fixed

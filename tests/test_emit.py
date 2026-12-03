@@ -189,6 +189,11 @@ def test_render_html_accessibility() -> None:
     assert "Scan errors:" in html
     assert "Skipped files:" in html
     assert "json_parse_error" in html
+    assert "Current state" in html
+    assert "Where to go next" in html
+    assert "Evidence ledger" in html
+    assert "Unknown is deliberate" in html
+    assert "NIST IR 8547" in html
 
 
 def test_render_html_hostile_certificate_hostname() -> None:
@@ -201,7 +206,7 @@ def test_render_html_hostile_certificate_hostname() -> None:
                 severity=Severity.MEDIUM,
                 evidence_type=EvidenceType.CERTIFICATE,
                 confidence=Confidence.CONFIRMED,
-                location='CN=<img src=x onerror=alert(1)>',
+                location="CN=<img src=x onerror=alert(1)>",
                 message="expired",
             )
         ],
@@ -210,3 +215,300 @@ def test_render_html_hostile_certificate_hostname() -> None:
     html = render_html(result)
     assert "<img" not in html
     assert "&lt;img" in html
+
+
+def test_render_html_never_turns_empty_evidence_green() -> None:
+    result = ScanResult(findings=[], target="empty", negative_scope=[])
+    html = render_html(result)
+    assert "No blocking finding observed" in html
+    assert "This is not a readiness claim" in html
+    assert "post-quantum ready" not in html.lower()
+    assert html.count('class="state state-unknown"') == 4
+
+
+def test_render_html_prioritizes_coverage_failures() -> None:
+    result = ScanResult(
+        findings=[],
+        target="partial",
+        errors=[ScanError(path="bad.pem", error_type="parse_error", message="invalid")],
+        skipped_files=["large.bin"],
+    )
+    html = render_html(result)
+    assert "Coverage" in html
+    assert "Incomplete" in html
+    assert "Close the evidence gaps" in html
+    assert "bad.pem" in html
+    assert "large.bin" in html
+
+
+def test_render_html_separates_key_agreement_from_signatures() -> None:
+    result = ScanResult(
+        findings=[
+            Finding(
+                check_id="CRYPTO-003",
+                title="ECDH",
+                result=CheckResult.FAIL,
+                severity=Severity.HIGH,
+                evidence_type=EvidenceType.CONFIG,
+                confidence=Confidence.CONFIRMED,
+                location="tls.conf",
+                message="ECDH key agreement detected",
+            )
+        ],
+        target="service",
+    )
+    html = render_html(result)
+    assert "Key establishment" in html
+    assert "Authentication and signing" in html
+    assert "1 action" in html
+    assert "RFC 10024" in html
+    assert "For SSH" in html
+    assert html.count('tabindex="0"') == 2
+
+
+def test_render_html_preserves_finding_result() -> None:
+    result = ScanResult(
+        findings=[
+            Finding(
+                check_id="CRYPTO-001",
+                title="RSA key size",
+                result=CheckResult.INFO,
+                severity=Severity.HIGH,
+                evidence_type=EvidenceType.ENDPOINT,
+                confidence=Confidence.CONFIRMED,
+                location="ssh:host",
+                message="RSA key size unknown; manual verification required",
+            )
+        ],
+        target="service",
+    )
+    html = render_html(result)
+    assert '<span class="state state-unknown">info</span>' in html
+    pki = html.split('id="area-pki"', 1)[1].split("</article>", 1)[0]
+    assert "Unknown" in pki
+    assert "observed" not in pki
+    assert "Incomplete" in html
+    assert "1 manual check" in html
+    assert "Verify unresolved evidence" in html
+    assert "0 positive or contextual" in html
+
+
+def test_render_html_routes_pqc_algorithms_without_overstating_other_areas() -> None:
+    result = ScanResult(
+        findings=[
+            Finding(
+                check_id="CRYPTO-011",
+                title="PQC present",
+                result=CheckResult.INFO,
+                severity=Severity.INFO,
+                evidence_type=EvidenceType.CONFIG,
+                confidence=Confidence.CONFIRMED,
+                location="tls.conf",
+                message="ML-KEM-768 present",
+                algorithm="ML-KEM-768",
+            ),
+            Finding(
+                check_id="CRYPTO-011",
+                title="PQC present",
+                result=CheckResult.INFO,
+                severity=Severity.INFO,
+                evidence_type=EvidenceType.CONFIG,
+                confidence=Confidence.CONFIRMED,
+                location="signing.conf",
+                message="ML-DSA-65 present",
+                algorithm="ML-DSA-65",
+            ),
+        ],
+        target="service",
+    )
+    html = render_html(result)
+    key = html.split('id="area-key-establishment"', 1)[1].split("</article>", 1)[0]
+    auth = html.split('id="area-authentication"', 1)[1].split("</article>", 1)[0]
+    pki = html.split('id="area-pki"', 1)[1].split("</article>", 1)[0]
+    assert "1 observed" in key
+    assert "1 observed" in auth
+    assert "Unknown" in pki
+
+
+def test_render_html_keeps_unmapped_failures_actionable() -> None:
+    result = ScanResult(
+        findings=[
+            Finding(
+                check_id="CUSTOM-001",
+                title="Imported check",
+                result=CheckResult.FAIL,
+                severity=Severity.HIGH,
+                evidence_type=EvidenceType.ENDPOINT,
+                confidence=Confidence.CONFIRMED,
+                location="endpoint:example.com",
+                message="Imported failure",
+            )
+        ],
+        target="service",
+        negative_scope=[],
+    )
+    html = render_html(result)
+    assert "Review unmapped findings" in html
+    assert "CUSTOM-001" in html
+    assert "No action finding was observed" not in html
+
+
+def test_render_html_orders_remediation_by_finding_rank() -> None:
+    result = ScanResult(
+        findings=[
+            Finding(
+                check_id="CRYPTO-003",
+                title="ECDH",
+                result=CheckResult.FAIL,
+                severity=Severity.HIGH,
+                evidence_type=EvidenceType.CONFIG,
+                confidence=Confidence.CONFIRMED,
+                location="tls.conf",
+                message="ECDH key agreement detected",
+            ),
+            Finding(
+                check_id="CRYPTO-006",
+                title="Embedded key",
+                result=CheckResult.FAIL,
+                severity=Severity.CRITICAL,
+                evidence_type=EvidenceType.SOURCE,
+                confidence=Confidence.CONFIRMED,
+                location="app.py",
+                message="Private key embedded in source",
+            ),
+        ],
+        target="service",
+        negative_scope=[],
+    )
+    html = render_html(result)
+    actions = html.split('<section id="actions"', 1)[1].split("</section>", 1)[0]
+    assert actions.index("Code, keys and dependencies") < actions.index("Key establishment")
+
+
+def test_render_html_routes_certificate_evidence_to_pki() -> None:
+    result = ScanResult(
+        findings=[
+            Finding(
+                check_id="CRYPTO-004",
+                title="Classical key",
+                result=CheckResult.FAIL,
+                severity=Severity.MEDIUM,
+                evidence_type=EvidenceType.CERTIFICATE,
+                confidence=Confidence.CONFIRMED,
+                location="cert.pem",
+                message="RSA classical asymmetric key detected",
+            ),
+            Finding(
+                check_id="CRYPTO-007",
+                title="Weak certificate hash",
+                result=CheckResult.FAIL,
+                severity=Severity.HIGH,
+                evidence_type=EvidenceType.CERTIFICATE,
+                confidence=Confidence.CONFIRMED,
+                location="cert.pem",
+                message="SHA-1 certificate signature",
+            ),
+        ],
+        target="service",
+        negative_scope=[],
+    )
+    html = render_html(result)
+    pki = html.split('id="area-pki"', 1)[1].split("</article>", 1)[0]
+    auth = html.split('id="area-authentication"', 1)[1].split("</article>", 1)[0]
+    inventory = html.split('id="area-inventory"', 1)[1].split("</article>", 1)[0]
+    assert "2 action" in pki
+    assert "Unknown" in auth
+    assert "Unknown" in inventory
+
+
+def test_render_html_guidance_covers_application_crypto_and_exposed_keys() -> None:
+    result = ScanResult(
+        findings=[
+            Finding(
+                check_id="CRYPTO-002",
+                title="RSA encryption",
+                result=CheckResult.FAIL,
+                severity=Severity.HIGH,
+                evidence_type=EvidenceType.SOURCE,
+                confidence=Confidence.CONFIRMED,
+                location="app.py",
+                message="RSA encryption detected",
+            ),
+            Finding(
+                check_id="CRYPTO-006",
+                title="Embedded key",
+                result=CheckResult.FAIL,
+                severity=Severity.CRITICAL,
+                evidence_type=EvidenceType.SOURCE,
+                confidence=Confidence.CONFIRMED,
+                location="app.py",
+                message="Private key embedded in source",
+            ),
+        ],
+        target="service",
+        negative_scope=[],
+    )
+    html = render_html(result)
+    assert "application-level flows" in html
+    assert "disable flagged legacy protocols or weak ciphers" in html
+    assert "Revoke or rotate exposed keys" in html
+    assert "outline: 3px solid #005fcc" in html
+    assert "outline-color: #7dd3fc" in html
+
+
+def test_render_html_routes_dsa_certificates_and_ssh_host_keys() -> None:
+    result = ScanResult(
+        findings=[
+            Finding(
+                check_id="CRYPTO-005",
+                title="DSA key",
+                result=CheckResult.FAIL,
+                severity=Severity.HIGH,
+                evidence_type=EvidenceType.CERTIFICATE,
+                confidence=Confidence.CONFIRMED,
+                location="cert.pem",
+                message="DSA certificate key detected",
+            ),
+            Finding(
+                check_id="CRYPTO-001",
+                title="Weak RSA host key",
+                result=CheckResult.FAIL,
+                severity=Severity.HIGH,
+                evidence_type=EvidenceType.ENDPOINT,
+                confidence=Confidence.CONFIRMED,
+                location="ssh:example.com",
+                message="RSA host key is 1024 bits",
+            ),
+        ],
+        target="service",
+        negative_scope=[],
+    )
+    html = render_html(result)
+    pki = html.split('id="area-pki"', 1)[1].split("</article>", 1)[0]
+    auth = html.split('id="area-authentication"', 1)[1].split("</article>", 1)[0]
+    assert "1 action" in pki
+    assert "1 action" in auth
+    assert "Replace weak SSH host keys" in auth
+
+
+def test_render_html_wraps_unmapped_check_ids() -> None:
+    long_id = "CUSTOM" + "X" * 300
+    result = ScanResult(
+        findings=[
+            Finding(
+                check_id=long_id,
+                title="Imported check",
+                result=CheckResult.FAIL,
+                severity=Severity.HIGH,
+                evidence_type=EvidenceType.ENDPOINT,
+                confidence=Confidence.CONFIRMED,
+                location="endpoint:example.com",
+                message="Imported failure",
+            )
+        ],
+        target="service",
+        negative_scope=[],
+    )
+    html = render_html(result)
+    assert long_id in html
+    assert ".action-card p { overflow-wrap: anywhere; }" in html
